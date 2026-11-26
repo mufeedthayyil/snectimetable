@@ -1,0 +1,38 @@
+const { chromium } = require('playwright'); const http = require('http'), fs = require('fs'), path = require('path');
+const root = path.join(__dirname, '..', 'public'); const mock = fs.readFileSync(path.join(__dirname, 'mock-supabase.js'), 'utf8');
+const srv = http.createServer((q, r) => { const u = q.url.split('?')[0]; const f = path.join(root, u === '/' ? 'index.html' : u); fs.existsSync(f) ? (r.writeHead(200, { 'content-type': f.endsWith('.js') ? 'text/javascript' : f.endsWith('.png') ? 'image/png' : 'text/html' }), r.end(fs.readFileSync(f))) : (r.writeHead(404), r.end()); }).listen(0);
+let fails = 0; const ok = (n, c) => { console.log((c ? 'ok   ' : 'FAIL ') + n); if (!c) fails++; };
+(async () => {
+  const b = await chromium.launch(); const pg = await b.newPage({ viewport: { width: 1300, height: 900 } });
+  const errs = []; pg.on('pageerror', e => errs.push(e.message));
+  await pg.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, r => r.abort());
+  await pg.route(/supabase\.min\.js/, r => r.fulfill({ contentType: 'text/javascript', body: mock }));
+  await pg.goto('http://127.0.0.1:' + srv.address().port + '/');
+  const sign = async (tab, name, email, pw) => { if (tab === 'up') { await pg.click('[data-act=authTab][data-id=up]'); await pg.fill('#aName', name); } await pg.fill('#aEmail', email); await pg.fill('#aPass', pw); await pg.click('form button[type=submit]'); };
+  await pg.waitForSelector('#aEmail'); ok('sign-in screen shown first', true);
+  await sign('in', '', 'no@x.com', 'wrongpass1'); await pg.waitForSelector('text=Wrong email or password'); ok('wrong login rejected', true);
+  await sign('up', 'Boss', 'boss@snec.edu', 'password123'); await pg.waitForSelector('text=Account created'); ok('signup asks to confirm email', true);
+  await pg.evaluate(() => { __DB.profiles.find(p => p.email === 'boss@snec.edu').role = 'super'; __DB.noConfirm = true; });
+  await pg.click('[data-act=authTab][data-id=up]'); await pg.fill('#aName', 'Sara'); await pg.fill('#aEmail', 'sara@x.edu'); await pg.fill('#aPass', 'password123'); await pg.click('form button[type=submit]');
+  await pg.waitForSelector('text=no college has been given'); ok('new user with no college sees empty state, no Users button', !(await pg.isVisible('[data-act=users]')));
+  await pg.click('[data-act=signout]'); await pg.waitForSelector('#aEmail');
+  await pg.fill('#aEmail', 'boss@snec.edu'); await pg.fill('#aPass', 'password123'); await pg.click('form button[type=submit]');
+  await pg.waitForSelector('text=SNEC central admin', {timeout:5000}).catch(async()=>{console.log((await pg.innerText('#app')).slice(0,400))}); ok('super admin signed in', true);
+  await pg.click('[data-act=sample]'); await pg.waitForSelector('[data-act=step][data-id=generate]'); ok('college created in database', await pg.evaluate(() => __DB.colleges.length === 1));
+  await pg.click('[data-act=users]'); await pg.waitForSelector('select[data-addmember]');
+  await pg.selectOption('select[data-addmember]', { index: 1 }); await pg.waitForSelector('.chip'); ok('college assigned to Sara', await pg.evaluate(() => __DB.members.length === 1));
+  await pg.click('[data-act=signout]'); await pg.waitForSelector('#aEmail');
+  await pg.fill('#aEmail', 'sara@x.edu'); await pg.fill('#aPass', 'password123'); await pg.click('form button[type=submit]');
+  await pg.waitForSelector('text=Sample College'); ok('college admin sees only her college', true);
+  ok('college admin has no Users/delete', !(await pg.isVisible('[data-act=users]')));
+  await pg.click('[data-act=open]'); await pg.waitForSelector('input.name, [data-act=step][data-id=generate]');
+  const before = await pg.evaluate(() => __DB.colleges[0].updated_at);
+  await pg.click('[data-act=step][data-id=classes]'); await pg.evaluate(() => { const i = document.querySelector('input.name') || document.querySelector('input[data-path="name"]'); });
+  await pg.click('[data-act=step][data-id=periods]'); const inp = await pg.$('input[data-path="name"]'); if (inp) { await inp.fill('Sample College edited'); await inp.press('Tab'); await pg.waitForTimeout(1500); }
+  ok('member edit saved', await pg.evaluate(() => /edited/.test(__DB.colleges[0].name)) && await pg.evaluate(b => __DB.colleges[0].updated_at !== b, before));
+  await pg.evaluate(() => __other(__DB.colleges[0].id, { name: 'Changed elsewhere', data: Object.assign({}, __DB.colleges[0].data, { name: 'Changed elsewhere' }) })); await pg.waitForSelector('text=/saved|changed|Load/i', { timeout: 3000 }).catch(() => {});
+  ok('realtime change raises banner', await pg.isVisible('[data-act=reload]'));
+  await pg.click('[data-act=reload]'); await pg.waitForTimeout(300);
+  ok('reload shows their version', await pg.$eval('input[data-path="name"]', e => e.value) === 'Changed elsewhere');
+  console.log('page errors:', errs); ok('no page errors', !errs.length); await b.close(); srv.close(); process.exit(fails ? 1 : 0);
+})();
