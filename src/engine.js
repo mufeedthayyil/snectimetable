@@ -87,6 +87,25 @@ const Engine = (() => {
     return { blocks, loads, total, errors };
   }
 
+  /* ---------- per-subject placement rules: allowed days and periods ---------- */
+  const maskOf = sub => { const a = sub && sub.allow; if (!Array.isArray(a) || !a.length) return null; const m = new Uint8Array(N); a.forEach(x => { if (x >= 0 && x < N) m[x] = 1; }); return m; };
+  function ruleOf(sub, n) {
+    const m = maskOf(sub); let capDay = Math.max(1, Math.ceil(n / D)), adjOK = false;
+    if (m) {
+      let days = 0, indep = 0;
+      for (let d = 0; d < D; d++) { let any = 0, last = -2; for (let p = 0; p < P; p++) if (m[d * P + p]) { any = 1; if (p - last > 1) { indep++; last = p; } } days += any; }
+      capDay = Math.max(1, Math.ceil(n / Math.max(1, days))); adjOK = n > indep;
+    }
+    return { m, capDay, adjOK };
+  }
+  function matchRestricted(subs) {
+    const units = []; subs.forEach(sub => { const m = maskOf(sub); if (m) for (let k = 0; k < (+sub.periods || 0); k++) units.push(m); });
+    const owner = new Int16Array(N).fill(-1);
+    const tryU = (u, seen) => { for (let x = 0; x < N; x++) if (units[u][x] && !seen[x]) { seen[x] = 1; if (owner[x] < 0 || tryU(owner[x], seen)) { owner[x] = u; return true; } } return false; };
+    let got = 0; for (let u = 0; u < units.length; u++) if (tryU(u, new Uint8Array(N))) got++;
+    return { need: units.length, got };
+  }
+
   /* ---------- validation ---------- */
   function validate(C) {
     const errors = [], warnings = [];
@@ -101,7 +120,15 @@ const Engine = (() => {
         if (!(+sub.periods)) continue;
         const c = (C.assign[aKey(cl.id, sub.id)] || []).filter(id => tIds.has(id));
         if (!c.length) errors.push(`${cl.name} · ${sub.name || 'Unnamed subject'}: no usthad assigned.`);
+        const m = maskOf(sub);
+        if (m) {
+          const free = []; for (let x = 0; x < N; x++) if (m[x]) free.push(x);
+          if (free.length < +sub.periods) errors.push(`${cl.name} · ${sub.name || 'Unnamed subject'}: needs ${sub.periods} periods but only ${free.length} are allowed. Allow more days or periods.`);
+          else if (c.length) { const ok = free.filter(x => c.some(id => { const t = C.teachers.find(y => y.id === id); return t && !(t.off || []).includes(x); })).length; if (ok < +sub.periods) warnings.push(`${cl.name} · ${sub.name || 'Unnamed subject'}: the assigned staffs are on leave in too many allowed periods, so it may not fit.`); }
+        }
       }
+      const mt = matchRestricted(subs.filter(x => +x.periods));
+      if (mt.got < mt.need) errors.push(`${cl.name}: the days and periods chosen for different subjects overlap, so they cannot all fit. Free up some periods.`);
     }
     const L = lunchAfter(C);
     if (!(L > 0 && L < P)) warnings.push('No lunch break set between periods, so the after-lunch rule is skipped.');
@@ -140,6 +167,8 @@ const Engine = (() => {
         if (!cell) return;
         const t = tById[cell.t]; if (!t) return;
         if ((t.off || []).includes(s)) issues.push({ sev: 'error', text: `${t.name} is on leave at ${slotName(s)} but teaches ${cl.name}.` });
+        const sb = sById[cell.s], mk = maskOf(sb);
+        if (mk && !mk[s]) issues.push({ sev: 'error', text: `${cl.name} · ${sb.name || 'a subject'} is at ${slotName(s)}, outside the days and periods allowed for it.` });
         (occ[cell.t + '|' + s] = occ[cell.t + '|' + s] || []).push(cl.name);
         const d = (s / P) | 0;
         day[cell.t + '|' + d] = (day[cell.t + '|' + d] || 0) + 1;
@@ -149,12 +178,12 @@ const Engine = (() => {
       });
       const tot = {}; row.forEach(c => { if (c) tot[c.s] = (tot[c.s] || 0) + 1; });
       for (const k in rep) {
-        const [d, sid] = k.split('|'), cap = Math.max(1, Math.ceil((tot[sid] || 0) / D));
+        const [d, sid] = k.split('|'), cap = ruleOf(sById[sid], tot[sid] || 0).capDay;
         if (rep[k] > cap) issues.push({ sev: 'warn', text: `${cl.name}: ${sById[sid] ? sById[sid].name : 'a subject'} appears ${rep[k]} times on ${DAY_FULL[d]}.` });
       }
       for (let d = 0; d < D; d++) for (let p = 0; p < P - 1; p++) {
         const a = row[d * P + p], b = row[d * P + p + 1];
-        if (a && b && a.t === b.t) issues.push({ sev: 'warn', text: `${cl.name}: ${(tById[a.t] || {}).name || 'a usthad'} has periods ${p + 1} and ${p + 2} back to back on ${DAY_FULL[d]}.` });
+        if (a && b && a.t === b.t && !(a.s === b.s && ruleOf(sById[a.s], tot[a.s] || 0).adjOK)) issues.push({ sev: 'warn', text: `${cl.name}: ${(tById[a.t] || {}).name || 'a usthad'} has periods ${p + 1} and ${p + 2} back to back on ${DAY_FULL[d]}.` });
       }
     }
     for (const k in occ) if (occ[k].length > 1) {
@@ -176,6 +205,7 @@ const Engine = (() => {
     const cIdx = {}; C.classes.forEach((c, i) => cIdx[c.id] = i);
     const T = C.teachers.length, NC = C.classes.length;
     const L = lunchAfter(C), needPost = L > 0 && L < P;
+    const subObj = {}; C.classes.forEach(cl => (cl.subjects || []).forEach(x => { subObj[x.id] = x; }));
     const subIds = [], subIdx = {};
     const ut = [], us = [], uc = [];
     const cu = C.classes.map(() => []);
@@ -192,6 +222,20 @@ const Engine = (() => {
     const rng = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     const ri = n => (rng() * n) | 0;
     cu.forEach(row => { for (let i = row.length - 1; i > 0; i--) { const j = ri(i + 1); [row[i], row[j]] = [row[j], row[i]]; } });
+    const rules = cu.map((row, c) => { const cnt = {}; row.forEach(u => { cnt[us[u]] = (cnt[us[u]] || 0) + 1; }); return subIds.map((sid, k) => ruleOf(subObj[sid], cnt[k] || 0)); });
+    const allowM = rules.map(r => r.map(x => x.m));
+    /* put units that have placement rules into their allowed slots first, then fill the rest */
+    cu.forEach((row, c) => {
+      if (row.length !== N) return;
+      const out = new Array(N).fill(-1), rest = [], restricted = row.filter(u => allowM[c][us[u]]);
+      for (let i = restricted.length - 1; i > 0; i--) { const j = ri(i + 1); [restricted[i], restricted[j]] = [restricted[j], restricted[i]]; }
+      restricted.sort((a, b) => { const fa = allowM[c][us[a]].reduce((x, y) => x + y, 0), fb = allowM[c][us[b]].reduce((x, y) => x + y, 0); return fa - fb; });
+      restricted.forEach(u => { const m = allowM[c][us[u]], free = []; for (let x = 0; x < N; x++) if (m[x] && out[x] < 0) free.push(x); if (free.length) out[free[ri(free.length)]] = u; else rest.push(u); });
+      row.filter(u => !allowM[c][us[u]]).forEach(u => rest.push(u));
+      for (let i = rest.length - 1; i > 0; i--) { const j = ri(i + 1); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+      let r = 0; for (let x = 0; x < N; x++) if (out[x] < 0) out[x] = rest[r++];
+      for (let x = 0; x < N; x++) row[x] = out[x];
+    });
     const off = new Uint8Array(T * N);
     C.teachers.forEach((t, i) => (t.off || []).forEach(s => { if (s >= 0 && s < N) off[i * N + s] = 1; }));
     const load = new Int16Array(T); ut.forEach(t => load[t]++);
@@ -214,7 +258,7 @@ const Engine = (() => {
       if (needPost && n > 0 && postCnt[t * D + d] === 0) c += W_POST;
       return c;
     };
-    const capOf = cu.map(row => { const m = new Int16Array(subIds.length); row.forEach(u => m[us[u]]++); return Int16Array.from(m, n => Math.max(1, Math.ceil(n / D))); });
+    const capOf = rules.map(r => Int16Array.from(r, x => x.capDay)), adjOk = rules.map(r => r.map(x => x.adjOK));
     const cds = (c, d, sub) => {
       let k = 0; const row = cu[c];
       for (let p = 0; p < P; p++) if (us[row[d * P + p]] === sub) k++;
@@ -222,7 +266,7 @@ const Engine = (() => {
     };
     const adj = (c, d) => {
       const row = cu[c]; let k = 0;
-      for (let p = 0; p < P - 1; p++) if (ut[row[d * P + p]] === ut[row[d * P + p + 1]]) k++;
+      for (let p = 0; p < P - 1; p++) { const x = row[d * P + p], y = row[d * P + p + 1]; if (ut[x] === ut[y] && !(us[x] === us[y] && adjOk[c][us[x]])) k++; }
       return k * W_ADJ;
     };
     const aff = (c, a, b) => {
@@ -230,6 +274,8 @@ const Engine = (() => {
       const ta = ut[ua], tb = ut[ub], sa = us[ua], sb = us[ub];
       const da = (a / P) | 0, db = (b / P) | 0;
       let s = 0;
+      if (allowM[c][sa] && !allowM[c][sa][a]) s += HARD * 3;
+      if (allowM[c][sb] && !allowM[c][sb][b]) s += HARD * 3;
       if (off[ta * N + a]) s += HARD;
       if (off[tb * N + b]) s += HARD;
       s += clash(ta, a) + clash(ta, b);
@@ -251,7 +297,7 @@ const Engine = (() => {
       let s = 0;
       for (let t = 0; t < T; t++) { for (let x = 0; x < N; x++) s += clash(t, x); for (let d = 0; d < D; d++) s += td(t, d); }
       cu.forEach((row, c) => {
-        row.forEach((u, x) => { if (off[ut[u] * N + x]) s += HARD; });
+        row.forEach((u, x) => { if (off[ut[u] * N + x]) s += HARD; const mk = allowM[c][us[u]]; if (mk && !mk[x]) s += HARD * 3; });
         for (let d = 0; d < D; d++) { s += adj(c, d); for (let sub = 0; sub < subIds.length; sub++) s += cds(c, d, sub); }
       });
       return s;
@@ -301,12 +347,17 @@ const Engine = (() => {
   /* run to completion synchronously (tests) */
   function generateSync(C, iters) {
     const v = validate(C); if (v.errors.length) return { ok: false, v };
-    const s = Solver(C, v.dist.blocks, iters || iterationsFor(C));
-    s.step(s.total);
-    const grid = s.result();
-    return { ok: true, v, grid, analysis: analyse(C, grid) };
+    let best = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const s = Solver(C, v.dist.blocks, iters || iterationsFor(C));
+      s.step(s.total);
+      const grid = s.result(), analysis = analyse(C, grid);
+      if (!best || analysis.errors < best.analysis.errors || (analysis.errors === best.analysis.errors && analysis.issues.length < best.analysis.issues.length)) best = { ok: true, v, grid, analysis };
+      if (!best.analysis.errors) break;
+    }
+    return best;
   }
 
-  return { DAYS, DAY_FULL, D, P, N, aKey, wOf, lunchAfter, toMin, fmt, computeTimes, availSlots, distribute, validate, analyse, Solver, iterationsFor, generateSync };
+  return { maskOf, ruleOf, DAYS, DAY_FULL, D, P, N, aKey, wOf, lunchAfter, toMin, fmt, computeTimes, availSlots, distribute, validate, analyse, Solver, iterationsFor, generateSync };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

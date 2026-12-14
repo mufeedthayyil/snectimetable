@@ -34,7 +34,7 @@ const DAY_AR = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء'
 const STEPS = [['periods', 'Day structure'], ['classes', 'Classes & subjects'], ['teachers', 'Staffs & leaves'], ['assign', 'Assign staffs'], ['generate', 'Generate'], ['print', 'View & print']];
 
 let colleges = {}, C = null, curId = null, view = 'home', step = 'periods';
-const ui = { edit: false, sel: null, swap: false, edSub: '', edT: '', tab: 'whole', cls: '', tch: '', openT: '', paper: 'a4', confirm: '', remote: false, slow: false, gen: null, legend: false };
+const ui = { openS: '', edit: false, sel: null, swap: false, edSub: '', edT: '', tab: 'whole', cls: '', tch: '', openT: '', paper: 'a4', confirm: '', remote: false, slow: false, gen: null, legend: false };
 const caps = { db: null, dl: null, loaded: false, isOwner: false, canEdit: false, canWrite: true, mode: 'local' };
 let dirty = false, saveTimer = 0, lastJson = '', saving = Promise.resolve(), saveState = 'saved';
 const BTYPES = ['Breakfast', 'Lunch Break', 'Interval'];
@@ -72,6 +72,7 @@ function normalize(o) {
       if (st && !cl.stream) cl.stream = st.name;
     }
     cl.stream = cl.stream || ''; delete cl.streamId;
+    cl.subjects.forEach(sb => { if (Array.isArray(sb.allow)) { const a = [...new Set(sb.allow.map(Number).filter(x => Number.isInteger(x) && x >= 0 && x < N))].sort((x, y) => x - y); if (a.length) sb.allow = a; else delete sb.allow; } else delete sb.allow; });
   });
   o.teachers.forEach(t => {
     t.off = t.off || []; t.role = (!t.role || t.role === 'Usthad') ? 'Usthad' : t.role;
@@ -534,17 +535,33 @@ function classesView() {
       <input type="text" data-path="classes.${i}.stream" placeholder="Stream (optional)" value="${esc(cl.stream)}" aria-label="Stream" style="width:180px"></div>
       <button class="btn sm danger ${ui.confirm === 'dc' + i ? 'armed' : ''}" data-act="delClass" data-i="${i}">${ui.confirm === 'dc' + i ? 'Confirm delete' : 'Delete class'}</button></div>
       <div class="meter" data-meter="${i}">${meterHTML(cl)}</div>
-      <div class="tw"><table class="tbl"><thead><tr><th>Subject</th><th>Code</th><th class="n">Periods a week</th><th></th></tr></thead><tbody>
+      <div class="tw"><table class="tbl"><thead><tr><th>Subject</th><th>Code</th><th class="n">Periods a week</th><th>Days & periods</th><th></th></tr></thead><tbody>
       ${cl.subjects.map((s, j) => `<tr><td><input type="text" data-path="classes.${i}.subjects.${j}.name" data-hook="sname" value="${esc(s.name)}" placeholder="Subject name" style="min-width:200px"></td>
        <td><input type="text" class="code" maxlength="6" data-path="classes.${i}.subjects.${j}.code" data-hook="scode" value="${esc(s.code)}"></td>
        <td class="n"><input type="number" min="0" max="48" data-path="classes.${i}.subjects.${j}.periods" data-hook="speriods" data-si="${i}" value="${+s.periods || 0}"></td>
-       <td class="n"><button class="btn sm ghost" data-act="delSubject" data-i="${i}" data-j="${j}">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" class="hint">No subjects yet.</td></tr>'}
+       <td><button class="btn sm ${s.allow && s.allow.length ? 'pri' : ''}" data-act="whenToggle" data-id="${esc(s.id)}" aria-expanded="${ui.openS === s.id}">${esc(whenText(s.allow))}</button></td>
+       <td class="n"><button class="btn sm ghost" data-act="delSubject" data-i="${i}" data-j="${j}">Remove</button></td></tr>
+       ${ui.openS === s.id ? `<tr><td colspan="5" style="background:var(--off)"><div class="between"><h3>When can ${esc(s.name || 'this subject')} be taught in ${esc(cl.name || 'this class')}?</h3><button class="btn sm ghost" data-act="whenClear" data-i="${i}" data-j="${j}">Any time</button></div><div class="tw">${whenGrid(i, j)}</div></td></tr>` : ''}`).join('') || '<tr><td colspan="5" class="hint">No subjects yet.</td></tr>'}
       </tbody></table></div>
       <div class="row" style="align-items:center"><button class="btn sm" data-act="addSubject" data-i="${i}">Add subject</button>
       ${!cl.subjects.length && donors.length ? `<select data-copyfrom="${esc(cl.id)}" aria-label="Copy subjects from another class"><option value="">Copy subjects from…</option>${donors.map(x => `<option value="${esc(x.id)}">${esc(x.name || 'Unnamed class')}</option>`).join('')}</select>` : ''}</div></section>`;
   }).join('');
 }
 
+function whenText(a) {
+  if (!a || !a.length) return 'Any time';
+  const set = new Set(a), full = [], part = [];
+  E.DAYS.forEach((dn, di) => { const c = Array.from({ length: P }, (_, p) => di * P + p).filter(x => set.has(x)).length; if (c === P) full.push(dn); else if (c) part.push(dn + ' ' + c); });
+  if (!full.length) return a.length + ' period' + (a.length > 1 ? 's' : '') + ' chosen';
+  return full.join(', ') + ' all day' + (part.length ? ' + ' + part.join(', ') : '');
+}
+function whenGrid(ci, si) {
+  const sb = C.classes[ci].subjects[si], on = new Set(sb.allow || []), n = on.size, need = +sb.periods || 0;
+  const msg = !n ? 'Nothing chosen, so it can be taught at any time.' : n < need ? `${n} slot${n > 1 ? 's' : ''} chosen but ${need} periods are needed. Choose more.` : n === need ? `Exactly ${need} slots chosen, so every one will be used.` : `${n} slots chosen for ${need} periods. The system picks ${need} of them.`;
+  return `<table class="lg when"><thead><tr><th></th>${E.DAYS.map((d, di) => `<th><button data-act="whenDay" data-i="${ci}" data-j="${si}" data-d="${di}" title="Choose the whole day">${d}</button></th>`).join('')}</tr></thead><tbody>
+  ${Array.from({ length: P }, (_, p) => `<tr><th><button data-act="whenPeriod" data-i="${ci}" data-j="${si}" data-p="${p}" title="Choose this period on every day">P${p + 1}</button></th>${E.DAYS.map((_, d) => `<td><button class="${on.has(d * P + p) ? 'on' : ''}" data-act="whenCell" data-i="${ci}" data-j="${si}" data-s="${d * P + p}" aria-pressed="${on.has(d * P + p)}" aria-label="${E.DAY_FULL[d]} period ${p + 1}"></button></td>`).join('')}</tr>`).join('')}
+  </tbody></table><p class="hint" style="margin-top:6px"><b>Filled squares are allowed.</b> Click a day name for the whole day, or P1 to P8 for that period on every day. ${esc(msg)}</p>`;
+}
 function leaveGrid(ti) {
   const t = C.teachers[ti], off = new Set(t.off || []);
   return `<table class="lg"><thead><tr><th></th>${E.DAYS.map((d, di) => `<th><button data-act="leaveDay" data-i="${ti}" data-d="${di}" title="Toggle the whole day">${d}</button></th>`).join('')}</tr></thead><tbody>
@@ -984,15 +1001,21 @@ async function doPdf(k) {
 async function runGenerate() {
   const v = E.validate(C); if (v.errors.length || (ui.gen && ui.gen.running)) { render(); return; }
   const cur = C; ui.gen = { running: true, pct: 0 }; render();
-  const solver = E.Solver(C, v.dist.blocks, E.iterationsFor(C));
-  while (!solver.done) {
-    solver.step(15000);
-    const pct = Math.min(99, Math.floor(solver.iter / solver.total * 100)); ui.gen.pct = pct;
-    const b = $('#genbar'), l = $('#genpct'); if (b) b.style.width = pct + '%'; if (l) l.textContent = pct + '%';
-    await new Promise(r => setTimeout(r, 0));
-    if (C !== cur) { ui.gen = null; return; }
+  let grid = null, best = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const solver = E.Solver(C, v.dist.blocks, E.iterationsFor(C));
+    while (!solver.done) {
+      solver.step(15000);
+      const pct = Math.min(99, Math.floor(solver.iter / solver.total * 100)); ui.gen.pct = pct;
+      const b = $('#genbar'), l = $('#genpct'); if (b) b.style.width = pct + '%'; if (l) l.textContent = pct + '%';
+      await new Promise(r => setTimeout(r, 0));
+      if (C !== cur) { ui.gen = null; return; }
+    }
+    const g = solver.result(), an = E.analyse(C, g);
+    if (!best || an.errors < best.errors || (an.errors === best.errors && an.issues.length < best.issues)) { best = { errors: an.errors, issues: an.issues.length }; grid = g; }
+    if (!best.errors) break;
+    ui.gen.pct = 0;
   }
-  const grid = solver.result();
   C.timetable = { grid, at: Date.now(), sig: sig(C) };
   ui.gen = null; touch(); render();
   const a = E.analyse(C, grid);
@@ -1032,6 +1055,11 @@ function act(a, el) {
     case 'delSubject': return edit(() => { const cl = C.classes[i], s = cl.subjects[j]; delete C.assign[E.aKey(cl.id, s.id)]; cl.subjects.splice(j, 1); });
     case 'addTeacher': return edit(() => { const t = { id: uid(), name: '', code: '', role: 'Usthad', periods: 24, off: [], codeAuto: true }; C.teachers.push(t); ui.openT = ''; });
     case 'delTeacher': return armed('dt' + i, () => edit(() => { const t = C.teachers[i]; Object.keys(C.assign).forEach(k => { C.assign[k] = C.assign[k].filter(x => x !== t.id); if (!C.assign[k].length) delete C.assign[k]; }); C.teachers.splice(i, 1); }));
+    case 'whenToggle': ui.openS = ui.openS === d.id ? '' : d.id; return render();
+    case 'whenCell': { const sb = C.classes[i].subjects[j], a = new Set(sb.allow || []), x = +d.s; a.has(x) ? a.delete(x) : a.add(x); return setAllow(sb, a); }
+    case 'whenDay': { const sb = C.classes[i].subjects[j], a = new Set(sb.allow || []), sl = Array.from({ length: P }, (_, p) => +d.d * P + p), all = sl.every(x => a.has(x)); sl.forEach(x => all ? a.delete(x) : a.add(x)); return setAllow(sb, a); }
+    case 'whenPeriod': { const sb = C.classes[i].subjects[j], a = new Set(sb.allow || []), sl = Array.from({ length: E.D }, (_, dd) => dd * P + +d.p), all = sl.every(x => a.has(x)); sl.forEach(x => all ? a.delete(x) : a.add(x)); return setAllow(sb, a); }
+    case 'whenClear': return setAllow(C.classes[i].subjects[j], new Set());
     case 'toggleLeaves': ui.openT = ui.openT === C.teachers[i].id ? '' : C.teachers[i].id; return render();
     case 'leaveCell': { const t = C.teachers[i], s = +d.s, k = t.off.indexOf(s); if (k < 0) t.off.push(s); else t.off.splice(k, 1); return edit(() => {}); }
     case 'leaveDay': { const t = C.teachers[i], dd = +d.d, slots = Array.from({ length: P }, (_, p) => dd * P + p), all = slots.every(s => t.off.includes(s));
@@ -1067,6 +1095,7 @@ function act(a, el) {
     case 'pdf': return doPdf(d.k);
   }
 }
+function setAllow(sb, set) { const a = [...set].sort((x, y) => x - y); if (a.length) sb.allow = a; else delete sb.allow; touch(); render(); }
 function hookTimes() { C.periods.breaks.sort((a, b) => a.after - b.after); C.periods.times = E.computeTimes(C.periods.start, C.periods.len, C.periods.breaks); }
 function setPath(el) {
   const keys = el.dataset.path.split('.'); let o = C;
@@ -1087,7 +1116,7 @@ function setPath(el) {
 }
 function copySubjects(srcId, dstId) {
   const src = C.classes.find(c => c.id === srcId), dst = C.classes.find(c => c.id === dstId); if (!src || !dst) return;
-  dst.subjects = src.subjects.map(sb => { const n = Object.assign({}, sb, { id: uid() }); const v = C.assign[E.aKey(src.id, sb.id)]; if (v) C.assign[E.aKey(dst.id, n.id)] = v.slice(); return n; });
+  dst.subjects = src.subjects.map(sb => { const n = Object.assign({}, sb, { id: uid() }); if (sb.allow) n.allow = sb.allow.slice(); const v = C.assign[E.aKey(src.id, sb.id)]; if (v) C.assign[E.aKey(dst.id, n.id)] = v.slice(); return n; });
   if (!dst.stream) dst.stream = src.stream;
   touch(); render(); toast('Copied subjects and staffs from ' + (src.name || 'the other class') + '.');
 }

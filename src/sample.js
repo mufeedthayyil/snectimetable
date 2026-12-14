@@ -29,6 +29,8 @@ function makeSample() {
   // Leaves: Economics usthad off all Sunday; Law usthad off Monday P1-P4
   teachers[4].off = Array.from({ length: 8 }, (_, p) => 1 * 8 + p);
   teachers[3].off = [2 * 8, 2 * 8 + 1, 2 * 8 + 2, 2 * 8 + 3];
+  // Rule demo: BSc CS 2 has its Programming Lab on the whole of Thursday plus Saturday periods 1-4
+  classes[4].subjects.find(x => x.code === 'LAB').allow = Array.from({ length: 8 }, (_, p) => 5 * 8 + p).concat([0, 1, 2, 3]).sort((x, y) => x - y);
   return { name: 'Sample College (demo)', periods: { times, breaks, start: '09:00', len: 45 }, classes, teachers, assign, timetable: null };
 }
 if (typeof module !== 'undefined') module.exports = makeSample;

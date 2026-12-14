@@ -31,6 +31,7 @@ Timetable generator for the colleges under SNEC. Staff sign in. The central admi
 - Saturday to Thursday, 8 periods a day, Friday off, 48 periods a week per class. Breaks: Breakfast, Lunch Break and Interval (each once). Teachers are called Usthad (one) and Staffs (many).
 - A subject is not repeated on a day unless it has more than 6 periods a week. An usthad never has two back-to-back periods in the same class.
 - Every usthad who teaches on a day gets a period after lunch. Leaves are respected.
+- **Classes & subjects > Days & periods** limits a subject to chosen days or periods in one class (for example the whole of Thursday). Click a day name for the whole day, P1 to P8 for a period on every day.
 - **View & print > Edit timetable** lets you change any period by hand (subject and teacher), swap two periods of a class, and see clashes live. Edits save and go into every PDF.
 - Two people editing one college: the second save is refused and a banner offers to load the newer version, so nobody overwrites silently.
 
